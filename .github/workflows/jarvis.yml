@@ -1,1 +1,243 @@
+name: Jarvis APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Fayllarni yaratish
+        run: |
+          mkdir -p .
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          mkdir -p app
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'uz.jarvis'
+              compileSdk 34
+              defaultConfig { applicationId 'uz.jarvis'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.READ_CONTACTS"/>
+            <queries>
+              <intent><action android:name="android.intent.action.MAIN"/></intent>
+              <intent><action android:name="android.speech.action.RECOGNIZE_SPEECH"/></intent>
+            </queries>
+            <application android:label="Jarvis">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <activity android:name=".VoiceActivity" android:exported="false"
+                  android:taskAffinity="" android:excludeFromRecents="true"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar"/>
+              <service android:name=".JarvisService" android:exported="false"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"/>
+          EOF
+          mkdir -p app/src/main/java/uz/jarvis
+          cat > app/src/main/java/uz/jarvis/MainActivity.java <<'EOF'
+          package uz.jarvis;
 
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+
+          public class MainActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  LinearLayout box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(40, 200, 40, 40);
+                  Button contacts = new Button(this);
+                  contacts.setText("1. Kontaktlarga ruxsat");
+                  contacts.setOnClickListener(v -> requestPermissions(
+                          new String[]{android.Manifest.permission.READ_CONTACTS}, 1));
+                  Button access = new Button(this);
+                  access.setText("2. Jarvisni yoqish (Accessibility)");
+                  access.setOnClickListener(v -> startActivity(
+                          new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+                  box.addView(contacts);
+                  box.addView(access);
+                  setContentView(box);
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/uz/jarvis
+          cat > app/src/main/java/uz/jarvis/JarvisService.java <<'EOF'
+          package uz.jarvis;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.Intent;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.WindowManager;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Button;
+
+          public class JarvisService extends AccessibilityService {
+              static JarvisService me;
+              private Button button;
+
+              @Override protected void onServiceConnected() {
+                  me = this;
+                  button = new Button(this);
+                  button.setText("J");
+                  button.setOnClickListener(v -> startActivity(
+                          new Intent(this, VoiceActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+                  WindowManager.LayoutParams p = new WindowManager.LayoutParams(160, 160,
+                          WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+                  p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+                  getSystemService(WindowManager.class).addView(button, p);
+              }
+
+              void swipe(boolean down) {
+                  DisplayMetrics m = getResources().getDisplayMetrics();
+                  Path path = new Path();
+                  path.moveTo(m.widthPixels / 2f, m.heightPixels * (down ? 0.75f : 0.25f));
+                  path.lineTo(m.widthPixels / 2f, m.heightPixels * (down ? 0.25f : 0.75f));
+                  dispatchGesture(new GestureDescription.Builder()
+                          .addStroke(new GestureDescription.StrokeDescription(path, 0, 300)).build(), null, null);
+              }
+
+              @Override public void onAccessibilityEvent(AccessibilityEvent e) {}
+              @Override public void onInterrupt() {}
+
+              @Override public boolean onUnbind(Intent i) {
+                  if (button != null) getSystemService(WindowManager.class).removeView(button);
+                  me = null;
+                  return false;
+              }
+          }
+          EOF
+          mkdir -p app/src/main/java/uz/jarvis
+          cat > app/src/main/java/uz/jarvis/VoiceActivity.java <<'EOF'
+          package uz.jarvis;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.database.Cursor;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.provider.ContactsContract.CommonDataKinds.Phone;
+          import android.speech.RecognizerIntent;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+
+          public class VoiceActivity extends Activity {
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  if (b != null) return;
+                  Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                          .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                          .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "uz-UZ");
+                  try { startActivityForResult(i, 1); }
+                  catch (Exception e) { say("Nutqni tanish xizmati topilmadi"); finish(); }
+              }
+
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  if (res == RESULT_OK && data != null) {
+                      ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                      if (r != null && !r.isEmpty()) run(clean(r.get(0)));
+                  }
+                  finish();
+              }
+
+              static String clean(String s) {
+                  return s.toLowerCase().replaceAll("['`\u2018\u2019\u02BB\u02BC]", "").trim();
+              }
+
+              void say(String s) { Toast.makeText(getApplicationContext(), s, Toast.LENGTH_LONG).show(); }
+
+              void run(String c) {
+                  say(c);
+                  if (c.contains("pastga")) later(s -> s.swipe(true));
+                  else if (c.contains("tepaga") || c.contains("yuqoriga")) later(s -> s.swipe(false));
+                  else if (c.contains("orqaga")) later(s -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
+                  else if (c.contains("bosh ekran")) later(s -> s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME));
+                  else if (c.contains("qongiroq")) call(c.split("qongiroq")[0].trim());
+                  else if (c.endsWith(" och")) open(c.substring(0, c.length() - 4).replaceAll("ni$", "").trim());
+                  else say("Tushunmadim: " + c);
+              }
+
+              interface Action { void go(JarvisService s); }
+
+              void later(Action a) {
+                  new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                      if (JarvisService.me != null) a.go(JarvisService.me);
+                  }, 800);
+              }
+
+              void open(String name) {
+                  PackageManager pm = getPackageManager();
+                  Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  for (ResolveInfo app : pm.queryIntentActivities(main, 0)) {
+                      if (!name.isEmpty() && clean(app.loadLabel(pm).toString()).contains(name)) {
+                          startActivity(pm.getLaunchIntentForPackage(app.activityInfo.packageName));
+                          return;
+                      }
+                  }
+                  say("Ilova topilmadi: " + name);
+              }
+
+              void call(String name) {
+                  name = name.replaceAll("(ga|ka|qa)$", "");
+                  if (name.isEmpty() || checkSelfPermission(android.Manifest.permission.READ_CONTACTS)
+                          != PackageManager.PERMISSION_GRANTED) { say("Ism yoki ruxsat yoq"); return; }
+                  try (Cursor k = getContentResolver().query(Phone.CONTENT_URI,
+                          new String[]{Phone.DISPLAY_NAME, Phone.NUMBER}, null, null, null)) {
+                      while (k != null && k.moveToNext()) {
+                          if (k.getString(0) != null && clean(k.getString(0)).startsWith(name)) {
+                              startActivity(new Intent(Intent.ACTION_DIAL,
+                                      Uri.fromParts("tel", k.getString(1), null)));
+                              return;
+                          }
+                      }
+                  }
+                  say("Kontakt topilmadi: " + name);
+              }
+          }
+          EOF
+      - name: APK yigish
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: app/build/outputs/apk/debug/app-debug.apk 
