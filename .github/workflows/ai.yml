@@ -1,0 +1,113 @@
+name: Jarvis AI
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: AI qoshish
+        run: |
+          yq '.jobs.build.steps[] | select(.name == "Fayllarni yaratish") | .run' .github/workflows/jarvis.yml | bash
+          M=app/src/main/AndroidManifest.xml
+          sed -i 's|<queries>|<uses-permission android:name="android.permission.INTERNET"/><queries>|' $M
+          sed -i 's|</application>|<activity android:name=".AiActivity" android:exported="false" android:taskAffinity="" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar"/></application>|' $M
+          sed -i 's/VoiceActivity.class/AiActivity.class/' app/src/main/java/uz/jarvis/JarvisService.java
+          cat > app/src/main/java/uz/jarvis/AiActivity.java <<'EOF'
+          package uz.jarvis;
+
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.speech.RecognizerIntent;
+          import android.widget.EditText;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.ArrayList;
+          import java.util.Scanner;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class AiActivity extends VoiceActivity {
+              static final int THEME = android.R.style.Theme_DeviceDefault_Dialog_Alert;
+
+              @Override protected void onActivityResult(int req, int res, Intent data) {
+                  ArrayList<String> r = data == null ? null
+                          : data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                  if (res != RESULT_OK || r == null || r.isEmpty()) { finish(); return; }
+                  String text = r.get(0);
+                  String key = getSharedPreferences("j", 0).getString("key", "");
+                  if (key.isEmpty() || clean(text).contains("kalit")) { askKey(); return; }
+                  say("O‘ylayapman: " + text);
+                  new Thread(() -> {
+                      String answer;
+                      try { answer = ask(text, key); }
+                      catch (Exception e) { answer = "Xato: " + e.getMessage(); }
+                      String a = answer.trim();
+                      runOnUiThread(() -> show(a));
+                  }).start();
+              }
+
+              void askKey() {
+                  EditText input = new EditText(this);
+                  new AlertDialog.Builder(this, THEME).setTitle("Gemini API kaliti").setView(input)
+                          .setPositiveButton("Saqlash", (d, w) -> getSharedPreferences("j", 0).edit()
+                                  .putString("key", input.getText().toString().trim()).apply())
+                          .setOnDismissListener(d -> finish()).show();
+              }
+
+              void show(String a) {
+                  if (isFinishing() || isDestroyed()) return;
+                  if (a.startsWith("CMD:")) {
+                      run(clean(a.substring(4)));
+                      finish();
+                      return;
+                  }
+                  new AlertDialog.Builder(this, THEME).setTitle("Jarvis").setMessage(a)
+                          .setPositiveButton("OK", null)
+                          .setOnDismissListener(d -> finish()).show();
+              }
+
+              String ask(String text, String key) throws Exception {
+                  String rules = "Sen Jarvis, Android yordamchisisan. Foydalanuvchi telefonda amal "
+                          + "so'rasa, faqat bitta qator qaytar: 'CMD: <ilova nomi> och', 'CMD: pastga', "
+                          + "'CMD: tepaga', 'CMD: orqaga', 'CMD: bosh ekran' yoki "
+                          + "'CMD: <kontakt ismi> qongiroq'. Ilova nomini lotin harflarida yoz. "
+                          + "Boshqa hollarda o'zbekcha qisqa javob ber.";
+                  JSONObject body = new JSONObject()
+                          .put("systemInstruction", part(rules))
+                          .put("contents", new JSONArray().put(part(text)));
+                  HttpURLConnection c = (HttpURLConnection) new URL(
+                          "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent")
+                          .openConnection();
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(30000);
+                  c.setRequestProperty("Content-Type", "application/json");
+                  c.setRequestProperty("x-goog-api-key", key);
+                  c.setDoOutput(true);
+                  try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes("UTF-8")); }
+                  if (c.getResponseCode() != 200)
+                      return "Xato " + c.getResponseCode() + ". Kalitni almashtirish uchun 'kalit' deng.";
+                  try (Scanner s = new Scanner(c.getInputStream(), "UTF-8").useDelimiter("\\A")) {
+                      return new JSONObject(s.next()).getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+                              .getString("text");
+                  }
+              }
+
+              JSONObject part(String t) throws Exception {
+                  return new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", t)));
+              }
+          }
+          EOF
+      - run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-ai
+          path: app/build/outputs/apk/debug/app-debug.apk
